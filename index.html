@@ -1,0 +1,423 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>調理シミュレーターα君 - 完成版</title>
+    <style>
+        body { font-family: sans-serif; background-color: #f4f4f9; padding: 20px; }
+        .container { max-width: 950px; margin: auto; background: white; padding: 20px; border-radius: 8px; box-shadow: 0 4px 6px rgba(0,0,0,0.1); }
+        h1 { color: #333; text-align: center; }
+        
+        /* 注文レイアウト */
+        .order-select-wrapper { display: flex; flex-wrap: wrap; justify-content: space-between; margin-bottom: 10px; }
+        .order-select { width: 31%; margin-bottom: 15px; }
+        select { padding: 8px; font-size: 15px; border-radius: 4px; width: 100%; box-sizing: border-box; margin-top: 5px; }
+        
+        button { background-color: #007BFF; color: white; border: none; padding: 15px 20px; font-size: 18px; border-radius: 5px; cursor: pointer; display: block; width: 100%; margin-top: 10px; font-weight: bold; }
+        button:hover { background-color: #0056b3; }
+        
+        /* セクション共通タイトル */
+        .section-title { font-size: 18px; font-weight: bold; margin-bottom: 15px; color: #333; border-bottom: 2px solid #007BFF; padding-bottom: 5px; }
+        
+        /* ガントチャート用スタイル */
+        #gantt-wrapper { margin-top: 30px; display: none; border: 1px solid #ddd; padding: 15px; border-radius: 5px; background: #fff; overflow-x: auto; }
+        .gantt-legend { font-size: 12px; margin-bottom: 10px; }
+        .legend-box { display: inline-block; width: 12px; height: 12px; border-radius: 2px; margin-right: 5px; vertical-align: middle; }
+        
+        /* 分析サマリー用スタイル */
+        #summary-wrapper { margin-top: 20px; display: none; border: 1px solid #ddd; padding: 15px; border-radius: 5px; background: #fff; }
+        .summary-stats { display: flex; justify-content: space-around; background: #f8f9fa; padding: 15px; border-radius: 5px; margin-bottom: 15px; font-size: 16px; font-weight: bold; border: 1px solid #eee; }
+        .stats-item { text-align: center; }
+        .stats-value { font-size: 24px; margin-top: 5px; }
+        
+        .summary-table { width: 100%; border-collapse: collapse; margin-top: 10px; }
+        .summary-table th, .summary-table td { border: 1px solid #ddd; padding: 10px; text-align: center; font-size: 14px; }
+        .summary-table th { background-color: #f0f8ff; color: #333; }
+        .summary-table tr:nth-child(even) { background-color: #fcfcfc; }
+        
+        /* テキストログ（トグル）用スタイル */
+        #log-wrapper { margin-top: 20px; display: none; background: #fff; border: 1px solid #ddd; border-radius: 5px; padding: 10px; }
+        summary { font-size: 16px; font-weight: bold; cursor: pointer; outline: none; padding: 8px; color: #333; border-radius: 4px; transition: background-color 0.2s; }
+        summary:hover { background-color: #f0f8ff; color: #007BFF; }
+        #output { background: #1e1e1e; color: #d4d4d4; padding: 15px; border-radius: 5px; margin-top: 10px; white-space: pre-wrap; font-family: monospace; max-height: 300px; overflow-y: auto; font-size: 13px; line-height: 1.5; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <h1>🍳 調理シミュレーターα君</h1>
+    <p>注文を選択してシミュレーションを実行してください。結果と分析が表示されます。</p>
+    
+    <div id="dropdowns-container" class="order-select-wrapper"></div>
+    <button onclick="runSimulation()">▶ シミュレーション＆分析を実行！</button>
+    
+    <div id="summary-wrapper">
+        <div class="section-title">📝 調理遅れ 分析サマリー</div>
+        <div class="summary-stats" id="summary-stats"></div>
+        <table class="summary-table">
+            <thead>
+                <tr>
+                    <th>注文ID</th>
+                    <th>料理名</th>
+                    <th>完了時間</th>
+                    <th>デッドライン</th>
+                    <th>判定</th>
+                    <th>遅延時間</th>
+                </tr>
+            </thead>
+            <tbody id="summary-tbody"></tbody>
+        </table>
+    </div>
+
+    <div id="gantt-wrapper">
+        <div class="section-title">📊 調理タイムライン（ガントチャート）</div>
+        <div class="gantt-legend">
+            <span class="legend-box" style="background:#ff7675;"></span>店長（メイン調理）
+            <span class="legend-box" style="background:#74b9ff; margin-left: 15px;"></span>助手（補助・前菜・ドリンク）
+            <span style="margin-left: 15px; color: #666;">※バーにマウスを合わせると詳細が表示されます</span>
+        </div>
+        <div id="gantt-chart"></div>
+    </div>
+
+    <details id="log-wrapper">
+        <summary>📜 詳細な調理ログを表示（クリックで開閉）</summary>
+        <div id="output"></div>
+    </details>
+</div>
+
+<script>
+// ==========================================
+// 1. マスターデータの定義
+// ==========================================
+const FULL_MENU_MASTER = {
+    "前菜": { deadline: 8, steps: [{ id: "工程A", actor: "助手", equip: {"まな板": 1}, time: 3, requires: [] }] },
+    "ドリンク": { deadline: 4, steps: [{ id: "工程A", actor: "助手", equip: {"ドリンク場": 1}, time: 1, requires: [] }] },
+    "パスタ": { deadline: 15, steps: [{ id: "工程A", actor: "店長", equip: {"コンロ": 2}, time: 5, requires: [] }] },
+    "ピザ": { deadline: 15, steps: [{ id: "工程A", actor: "店長", equip: {"オーブン": 1}, time: 8, requires: [] }] },
+    "ハンバーグ": { deadline: 15, steps: [
+        { id: "工程A(下準備)", actor: "助手", equip: {"フライヤー": 1, "レンジ": 1}, time: 1, requires: [] },
+        { id: "工程B(焼き)", actor: "店長", equip: {"コンロ": 1, "オーブン": 1}, time: 8, requires: [] }
+    ]},
+    "ご飯もの": { deadline: 15, steps: [
+        { id: "工程A(温め)", actor: "助手", equip: {"レンジ": 1}, time: 3, requires: [] },
+        { id: "工程B(調理)", actor: "店長", equip: {"コンロ": 1}, time: 2, requires: ["工程A(温め)"] }
+    ]},
+    "グラタン": { deadline: 15, steps: [
+        { id: "工程A2(コンロ)", actor: "助手", equip: {"コンロ": 1}, time: 3, requires: [] },
+        { id: "工程A1(レンジ)", actor: "助手", equip: {"レンジ": 1}, time: 1, requires: [] },
+        { id: "工程B(オーブン)", actor: "店長", equip: {"オーブン": 1}, time: 5, requires: ["工程A1(レンジ)", "工程A2(コンロ)"] }
+    ]}
+};
+
+const INITIAL_KITCHEN_EQUIPMENT = {
+    "コンロ": { max: 4, in_use: 0 }, "オーブン": { max: 2, in_use: 0 },
+    "フライヤー": { max: 1, in_use: 0 }, "レンジ": { max: 1, in_use: 0 },
+    "まな板": { max: 2, in_use: 0 }, "ドリンク場": { max: 3, in_use: 0 }
+};
+
+const INITIAL_STAFF_STATE = { "店長_稼働中": false, "助手_手作業セクション": null, "助手_手作業タスク数": 0 };
+
+// ==========================================
+// 2. UIの構築
+// ==========================================
+const menuOptions = ["なし", ...Object.keys(FULL_MENU_MASTER)];
+const container = document.getElementById('dropdowns-container');
+
+for (let i = 0; i < 10; i++) { 
+    let div = document.createElement('div');
+    div.className = 'order-select';
+    let label = document.createElement('label');
+    label.innerText = `注文${i+1}: `;
+    let select = document.createElement('select');
+    select.id = `order-${i}`;
+    menuOptions.forEach(opt => {
+        let option = document.createElement('option');
+        option.value = opt; option.innerText = opt;
+        select.appendChild(option);
+    });
+    div.appendChild(label); div.appendChild(select);
+    container.appendChild(div);
+}
+
+// ==========================================
+// 3. シミュレーション・メインエンジン
+// ==========================================
+function simulateCooking(menuItemsToCook) {
+    let currentTime = 0;
+    let equipment = JSON.parse(JSON.stringify(INITIAL_KITCHEN_EQUIPMENT));
+    let staffState = JSON.parse(JSON.stringify(INITIAL_STAFF_STATE));
+    let activeOrders = {};
+    let orderIdCounter = 0;
+    let taskHistory = []; 
+
+    menuItemsToCook.forEach(itemName => {
+        let orderId = `注文${orderIdCounter}`;
+        activeOrders[orderId] = {
+            menuName: itemName, steps: {}, deadlineTime: currentTime + FULL_MENU_MASTER[itemName].deadline,
+            startedCooking: false, crValue: null
+        };
+        FULL_MENU_MASTER[itemName].steps.forEach(step => {
+            activeOrders[orderId].steps[step.id] = {
+                status: 'pending', actor: step.actor, equip: step.equip,
+                timeRemaining: step.time, requires: step.requires, startTime: null
+            };
+        });
+        orderIdCounter++;
+    });
+
+    let completedOrders = [];
+    let outputLogs = [];
+    const log = (msg) => outputLogs.push(msg);
+
+    const checkResources = (equipNeeded, actorNeeded) => {
+        for (const [equip, slotsNeeded] of Object.entries(equipNeeded)) {
+            if (equipment[equip].max - equipment[equip].in_use < slotsNeeded) return false;
+        }
+        if (actorNeeded === "助手") {
+            const manualEquips = ['まな板', 'ドリンク場', 'コンロ', 'フライヤー'];
+            let targetManual = Object.keys(equipNeeded).find(e => manualEquips.includes(e)) || null;
+            if (targetManual !== null && staffState["助手_手作業セクション"] !== null && staffState["助手_手作業セクション"] !== targetManual) return false;
+        }
+        return true;
+    };
+
+    const allocateResources = (equipNeeded, actorNeeded) => {
+        for (const [equip, slotsNeeded] of Object.entries(equipNeeded)) equipment[equip].in_use += slotsNeeded;
+        if (actorNeeded === "助手") {
+            const manualEquips = ['まな板', 'ドリンク場', 'コンロ', 'フライヤー'];
+            let targetManual = Object.keys(equipNeeded).find(e => manualEquips.includes(e)) || null;
+            if (targetManual !== null) {
+                staffState["助手_手作業セクション"] = targetManual;
+                staffState["助手_手作業タスク数"] += 1;
+            }
+        }
+    };
+
+    const deallocateResources = (equipUsed, actorUsed) => {
+        for (const [equip, slotsUsed] of Object.entries(equipUsed)) equipment[equip].in_use -= slotsUsed;
+        if (actorUsed === "助手") {
+            const manualEquips = ['まな板', 'ドリンク場', 'コンロ', 'フライヤー'];
+            let targetManual = Object.keys(equipUsed).find(e => manualEquips.includes(e)) || null;
+            if (targetManual !== null && staffState["助手_手作業セクション"] === targetManual) {
+                staffState["助手_手作業タスク数"] -= 1;
+                if (staffState["助手_手作業タスク数"] === 0) staffState["助手_手作業セクション"] = null;
+            }
+        }
+    };
+
+    while (Object.keys(activeOrders).length > 0 || Object.values(activeOrders).some(order => Object.values(order.steps).some(s => s.status !== 'completed'))) {
+        let stepsToDeallocate = [];
+        
+        for (const [orderId, orderData] of Object.entries(activeOrders)) {
+            for (const [stepId, stepData] of Object.entries(orderData.steps)) {
+                if (stepData.status === 'in_progress' && stepData.timeRemaining === 0) {
+                    stepData.status = 'completed';
+                    log(`[${currentTime}分] ✅ ${orderData.menuName}(${orderId})の${stepId}が終了`);
+                    stepsToDeallocate.push({equip: stepData.equip, actor: stepData.actor});
+                    taskHistory.push({
+                        orderId: orderId, menuName: orderData.menuName, stepId: stepId,
+                        actor: stepData.actor, start: stepData.startTime, end: currentTime
+                    });
+                }
+            }
+        }
+
+        stepsToDeallocate.forEach(req => deallocateResources(req.equip, req.actor));
+
+        for (const [orderId, orderData] of Object.entries(activeOrders)) {
+            if (Object.values(orderData.steps).every(s => s.status === 'completed')) {
+                completedOrders.push({ oid: orderId, name: orderData.menuName, finish: currentTime, deadline: orderData.deadlineTime });
+                delete activeOrders[orderId];
+            }
+        }
+
+        let ordersWithCr = [];
+        for (const [orderId, orderData] of Object.entries(activeOrders)) {
+            if (orderData.menuName === 'ドリンク') { orderData.crValue = 0.0; } 
+            else {
+                let remainingTime = Object.values(orderData.steps).filter(s => ['pending', 'in_progress'].includes(s.status)).reduce((sum, s) => sum + s.timeRemaining, 0);
+                if (remainingTime === 0) orderData.crValue = Infinity;
+                else orderData.crValue = (orderData.deadlineTime - currentTime) / remainingTime;
+            }
+            ordersWithCr.push({ cr: orderData.crValue, id: orderId });
+        }
+        ordersWithCr.sort((a, b) => a.cr - b.cr);
+
+        for (let {id: orderId} of ordersWithCr) {
+            if (!activeOrders[orderId]) continue;
+            let orderData = activeOrders[orderId];
+
+            for (const [stepId, stepData] of Object.entries(orderData.steps)) {
+                if (stepData.status === 'pending') {
+                    let depsMet = stepData.requires.every(reqId => orderData.steps[reqId].status === 'completed');
+                    if (depsMet && checkResources(stepData.equip, stepData.actor)) {
+                        allocateResources(stepData.equip, stepData.actor);
+                        stepData.status = 'in_progress';
+                        stepData.startTime = currentTime;
+                        orderData.startedCooking = true;
+                        log(`[${currentTime}分] ▶ ${stepData.actor}が${orderData.menuName}(${orderId})の${stepId}を開始`);
+                    }
+                }
+            }
+        }
+
+        if (Object.keys(activeOrders).length === 0) break;
+        for (const orderData of Object.values(activeOrders)) {
+            for (const stepData of Object.values(orderData.steps)) {
+                if (stepData.status === 'in_progress') stepData.timeRemaining -= 1;
+            }
+        }
+        currentTime += 1;
+        if (currentTime > 100) break;
+    }
+
+    return { logText: outputLogs.join('\n'), tasks: taskHistory, totalTime: currentTime, completed: completedOrders };
+}
+
+// ==========================================
+// 4. 分析サマリー描画関数
+// ==========================================
+function renderSummary(completedOrders, totalTime) {
+    const wrapper = document.getElementById('summary-wrapper');
+    const tbody = document.getElementById('summary-tbody');
+    const statsContainer = document.getElementById('summary-stats');
+    
+    let successCount = 0;
+    let totalDelay = 0;
+    let tbodyHtml = '';
+
+    completedOrders.forEach(o => {
+        let delay = Math.max(0, o.finish - o.deadline);
+        let isSuccess = delay === 0;
+        if (isSuccess) successCount++;
+        totalDelay += delay;
+        
+        let statusHtml = isSuccess ? '<span style="color:#28a745; font-weight:bold;">✅ 正常</span>' : '<span style="color:#dc3545; font-weight:bold;">❌ 超過</span>';
+        let delayHtml = delay > 0 ? `<span style="color:#dc3545; font-weight:bold;">+${delay}分</span>` : '-';
+        
+        tbodyHtml += `
+            <tr>
+                <td>${o.oid}</td>
+                <td>${o.name}</td>
+                <td>${o.finish}分</td>
+                <td>${o.deadline}分</td>
+                <td>${statusHtml}</td>
+                <td>${delayHtml}</td>
+            </tr>
+        `;
+    });
+    tbody.innerHTML = tbodyHtml;
+
+    let totalOrders = completedOrders.length;
+    let successRate = totalOrders > 0 ? ((successCount / totalOrders) * 100).toFixed(1) : 0;
+    let rateColor = successRate == 100 ? '#28a745' : (successRate > 50 ? '#fd7e14' : '#dc3545');
+    let delayColor = totalDelay == 0 ? '#28a745' : '#dc3545';
+
+    statsContainer.innerHTML = `
+        <div class="stats-item">
+            <div>目標達成率</div>
+            <div class="stats-value" style="color: ${rateColor};">${successCount}/${totalOrders} (${successRate}%)</div>
+        </div>
+        <div class="stats-item">
+            <div>総遅延時間</div>
+            <div class="stats-value" style="color: ${delayColor};">${totalDelay}分</div>
+        </div>
+        <div class="stats-item">
+            <div>最終完了時刻</div>
+            <div class="stats-value" style="color: #007BFF;">${totalTime}分</div>
+        </div>
+    `;
+
+    wrapper.style.display = 'block';
+}
+
+// ==========================================
+// 5. ガントチャート描画関数
+// ==========================================
+function renderGanttChart(tasks, totalTime) {
+    const container = document.getElementById('gantt-chart');
+    container.innerHTML = ''; 
+    if(tasks.length === 0) return;
+
+    const orders = {};
+    tasks.forEach(t => {
+        if(!orders[t.orderId]) orders[t.orderId] = { name: t.menuName, tasks: [] };
+        orders[t.orderId].tasks.push(t);
+    });
+
+    const scale = 30;
+    let html = `<div style="position: relative; padding-top: 20px; min-width: ${(totalTime + 2) * scale}px;">`;
+
+    html += '<div style="display: flex; border-bottom: 2px solid #ccc; margin-left: 140px; position: sticky; top: 0; background: white; z-index: 10;">';
+    for(let i = 0; i <= totalTime; i++) {
+        html += `<div style="min-width: ${scale}px; font-size: 11px; color: #888; border-left: 1px solid #eee; padding-left: 2px; box-sizing: border-box;">${i}</div>`;
+    }
+    html += '</div>';
+
+    for(const [oid, order] of Object.entries(orders)) {
+        const laneHeight = 26; 
+        const containerHeight = order.tasks.length * laneHeight + 10;
+        
+        html += `<div style="display: flex; align-items: flex-start; margin-top: 8px; position: relative; border-bottom: 1px dashed #f0f0f0; padding-bottom: 8px;">`;
+        html += `<div style="width: 130px; font-size: 13px; font-weight: bold; margin-right: 10px; text-align: right; color: #444; flex-shrink: 0;">${order.name}<br><span style="font-size:10px; color:#888;">(${oid})</span></div>`;
+        html += `<div style="position: relative; height: ${containerHeight}px; width: ${totalTime * scale}px; background: #fafafa; border-radius: 4px; flex-shrink: 0;">`;
+
+        order.tasks.forEach((task, index) => {
+            const left = task.start * scale;
+            const width = (task.end - task.start) * scale;
+            const top = index * laneHeight + 5;
+            const color = task.actor === '店長' ? '#ff7675' : '#74b9ff'; 
+            
+            html += `<div style="position: absolute; left: ${left}px; top: ${top}px; width: ${Math.max(width, 20)}px; height: 20px; background-color: ${color}; color: white; font-size: 10px; display: flex; align-items: center; justify-content: center; border-radius: 4px; box-sizing: border-box; border: 1px solid rgba(0,0,0,0.1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; box-shadow: 0 2px 4px rgba(0,0,0,0.1); z-index: 2;" title="${task.actor}: ${task.stepId} (${task.start}分〜${task.end}分)">
+                ${task.stepId}
+            </div>`;
+        });
+        html += `</div></div>`;
+    }
+    html += '</div>';
+    container.innerHTML = html;
+}
+
+// ==========================================
+// 実行制御
+// ==========================================
+function runSimulation() {
+    const output = document.getElementById('output');
+    const logWrapper = document.getElementById('log-wrapper'); // トグル全体
+    const ganttWrapper = document.getElementById('gantt-wrapper');
+    const summaryWrapper = document.getElementById('summary-wrapper');
+    
+    let selected = [];
+    for (let i = 0; i < 10; i++) {
+        let val = document.getElementById(`order-${i}`).value;
+        if (val !== "なし") selected.push(val);
+    }
+    
+    if (selected.length === 0) {
+        alert("※ 少なくとも1つの料理を選択してください。");
+        return;
+    }
+
+    ganttWrapper.style.display = 'block';
+    summaryWrapper.style.display = 'block';
+    
+    // ★トグルリストを表示状態（最初は閉じた状態）にする
+    logWrapper.style.display = 'block';
+    logWrapper.removeAttribute('open'); // 毎回閉じた状態にリセット
+    output.innerText = "計算中...\n";
+
+    setTimeout(() => {
+        const result = simulateCooking(selected);
+        
+        // UIの描画
+        renderSummary(result.completed, result.totalTime);
+        renderGanttChart(result.tasks, result.totalTime);
+        
+        // ★詳細ログは中身のテキストだけを流し込む
+        output.innerText = result.logText;
+    }, 50);
+}
+</script>
+</body>
+</html>
